@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 TIMEZONE = ZoneInfo("Europe/Paris")
 LAT, LON = 48.1173, -1.6778  # Rennes, France
 WIDTH, HEIGHT = 1072, 1448   # Adjust to your Kobo's screen resolution
-OUTPUT_FILE = "docs/dash-9f8a2b.png"  # Unguessable filename for privacy
+OUTPUT_FILE = "docs/dash-9f8a2b.png"
 
 WEATHER_CODES = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
@@ -46,52 +46,63 @@ def fetch_events():
     end_window = start_window + timedelta(days=3)
     
     sources = [
-        ("Google", os.environ.get("GOOGLE_ICS_URL", "")),
-        ("iCloud", os.environ.get("ICLOUD_ICS_URL", ""))
+        ("Google", os.environ.get("GOOGLE_ICS_URL", "").strip()),
+        ("iCloud", os.environ.get("ICLOUD_ICS_URL", "").strip())
     ]
     
     events = []
+    notices = []
+
     for label, url in sources:
         if not url:
+            notices.append(f"{label}: link is empty")
             continue
-        resp = requests.get(url, timeout=20)
-        resp.raise_for_status()
-        cal = icalendar.Calendar.from_ical(resp.content)
-        expanded = recurring_ical_events.of(cal).between(start_window, end_window)
-        
-        for component in expanded:
-            summary = str(component.get("SUMMARY", "Busy"))
-            dtstart = component.get("DTSTART").dt
-            all_day = not isinstance(dtstart, datetime)
+
+        try:
+            resp = requests.get(url, timeout=20)
+            resp.raise_for_status()
+            cal = icalendar.Calendar.from_ical(resp.content)
+            expanded = recurring_ical_events.of(cal).between(start_window, end_window)
             
-            if all_day:
-                dt_local = datetime.combine(dtstart, datetime.min.time(), tzinfo=TIMEZONE)
-                time_str = "All day"
-            else:
-                if dtstart.tzinfo is None:
-                    dtstart = dtstart.replace(tzinfo=timezone.utc)
-                dt_local = dtstart.astimezone(TIMEZONE)
-                time_str = dt_local.strftime("%H:%M")
+            for component in expanded:
+                summary = str(component.get("SUMMARY", "Busy"))
+                dtstart = component.get("DTSTART").dt
+                all_day = not isinstance(dtstart, datetime)
                 
-            events.append({
-                "dt": dt_local,
-                "day_label": "Today" if dt_local.date() == now.date() else dt_local.strftime("%A %d %b"),
-                "time": time_str,
-                "summary": summary,
-                "source": label
-            })
+                if all_day:
+                    dt_local = datetime.combine(dtstart, datetime.min.time(), tzinfo=TIMEZONE)
+                    time_str = "All day"
+                else:
+                    if dtstart.tzinfo is None:
+                        dtstart = dtstart.replace(tzinfo=timezone.utc)
+                    dt_local = dtstart.astimezone(TIMEZONE)
+                    time_str = dt_local.strftime("%H:%M")
+                    
+                events.append({
+                    "dt": dt_local,
+                    "day_label": "Today" if dt_local.date() == now.date() else dt_local.strftime("%A %d %b"),
+                    "time": time_str,
+                    "summary": summary,
+                    "source": label
+                })
+        except Exception as e:
+            notices.append(f"{label}: error ({type(e).__name__})")
             
     events.sort(key=lambda x: x["dt"])
-    return events[:14]  # Cap to fit cleanly on e-ink screen
+    return events[:14], notices
 
 def render():
     now = datetime.now(TIMEZONE)
     curr_temp, curr_desc, forecast = fetch_weather()
-    events = fetch_events()
+    events, notices = fetch_events()
     
     forecast_html = "".join(
         f'<div class="f-day"><b>{f["day"]}</b><span>{f["min"]}° / {f["max"]}°</span><small>{f["desc"]}</small></div>'
         for f in forecast
+    )
+
+    notices_html = "".join(
+        f'<div class="notice">! {n}</div>' for n in notices
     )
     
     events_html = ""
@@ -128,12 +139,15 @@ def render():
         .forecast {{ display: flex; justify-content: space-between; border-bottom: 3px solid #000; padding: 20px 0; }}
         .f-day {{ display: flex; flex-direction: column; font-size: 26px; }}
         .f-day small {{ color: #444; font-size: 22px; }}
-        .events {{ flex-grow: 1; padding-top: 24px; overflow: hidden; }}
+        .notices {{ margin-top: 16px; }}
+        .notice {{ border: 2px dashed #000; padding: 10px 14px; font-size: 24px; font-weight: 600; margin-bottom: 8px; }}
+        .events {{ flex-grow: 1; padding-top: 12px; overflow: hidden; }}
         .day-header {{ font-size: 30px; font-weight: 800; text-transform: uppercase; background: #000; color: #fff; padding: 6px 14px; margin: 18px 0 12px 0; }}
         .event {{ display: flex; align-items: baseline; padding: 12px 0; border-bottom: 1px solid #bbb; font-size: 30px; }}
         .ev-time {{ width: 140px; font-weight: 700; flex-shrink: 0; }}
         .ev-title {{ flex-grow: 1; font-weight: 500; }}
         .ev-tag {{ font-size: 20px; border: 2px solid #000; padding: 2px 8px; border-radius: 4px; margin-left: 12px; }}
+        .empty {{ font-size: 28px; color: #444; padding-top: 24px; }}
         .footer {{ font-size: 20px; color: #555; text-align: right; border-top: 2px solid #000; padding-top: 12px; }}
     </style></head><body>
         <div>
@@ -148,6 +162,7 @@ def render():
                 </div>
             </div>
             <div class="forecast">{forecast_html}</div>
+            <div class="notices">{notices_html}</div>
             <div class="events">{events_html}</div>
         </div>
         <div class="footer">Updated {now.strftime("%H:%M")}</div>
