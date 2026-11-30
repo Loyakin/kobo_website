@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
@@ -12,7 +13,8 @@ from playwright.sync_api import sync_playwright
 TIMEZONE = ZoneInfo("Europe/Paris")
 LAT, LON = 48.1173, -1.6778  # Rennes, France
 WIDTH, HEIGHT = 1072, 1448   # Adjust to your Kobo's screen resolution
-OUTPUT_FILE = "docs/dash-9f8a2b.png"
+OUTPUT_DIR = "docs"
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "dash-9f8a2b.png")
 
 WEATHER_CODES = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
@@ -177,16 +179,25 @@ def render():
             <div class="notices">{notices_html}</div>
             <div class="events">{events_html}</div>
         </div>
-        <div class="footer">Updated {now.strftime("%H:%M")}</div>
+        <div class="footer">Updated {now.strftime("%H:%M:%S")}</div>
     </body></html>"""
 
-    os.makedirs("docs", exist_ok=True)
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
-        page.set_content(html)
-        page.screenshot(path=OUTPUT_FILE)
-        browser.close()
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    run_id = os.environ.get("GITHUB_RUN_ID", str(os.getpid()))
+    fd, tmp_path = tempfile.mkstemp(prefix=f"kobo-dash-{run_id}-", suffix=".png", dir=OUTPUT_DIR)
+    os.close(fd)
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
+            page.set_content(html)
+            page.screenshot(path=tmp_path)
+            browser.close()
+        os.replace(tmp_path, OUTPUT_FILE)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 if __name__ == "__main__":
     render()
