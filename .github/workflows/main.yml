@@ -6,15 +6,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: kobo-dashboard-render
-  cancel-in-progress: true
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,13 +38,9 @@ jobs:
           ICLOUD_ICS_URL: ${{ secrets.ICLOUD_ICS_URL }}
         run: python generate.py
 
-      - name: Commit updated image
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/
-          if ! git diff --quiet || ! git diff --staged --quiet; then
-            git commit -m "Update dashboard"
-            git pull --rebase origin main
-            git push origin main
-          fi
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
