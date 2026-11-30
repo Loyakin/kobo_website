@@ -40,7 +40,6 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          name: kobo-dash-${{ github.run_id }}-${{ github.run_attempt }}
           path: docs
 
       - id: deployment
