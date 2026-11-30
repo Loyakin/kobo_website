@@ -2,6 +2,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import icalendar
 import recurring_ical_events
 from playwright.sync_api import sync_playwright
@@ -19,26 +21,35 @@ WEATHER_CODES = {
     80: "Rain showers", 95: "Thunderstorm"
 }
 
+def get_session():
+    session = requests.Session()
+    retries = Retry(total=3, backoff_factor=2, status_forcelist=[429, 500, 502, 503, 504])
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+    return session
+
 def fetch_weather():
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}"
         "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code"
         "&timezone=Europe%2FParis&forecast_days=4"
     )
-    data = requests.get(url, timeout=15).json()
-    curr_temp = round(data["current"]["temperature_2m"])
-    curr_desc = WEATHER_CODES.get(data["current"]["weather_code"], "Weather")
-    
-    forecast = []
-    for i in range(1, 4):
-        dt = datetime.fromisoformat(data["daily"]["time"][i])
-        forecast.append({
-            "day": dt.strftime("%a"),
-            "min": round(data["daily"]["temperature_2m_min"][i]),
-            "max": round(data["daily"]["temperature_2m_max"][i]),
-            "desc": WEATHER_CODES.get(data["daily"]["weather_code"][i], "")
-        })
-    return curr_temp, curr_desc, forecast
+    try:
+        data = get_session().get(url, timeout=25).json()
+        curr_temp = f'{round(data["current"]["temperature_2m"])}°C'
+        curr_desc = WEATHER_CODES.get(data["current"]["weather_code"], "Weather")
+        
+        forecast = []
+        for i in range(1, 4):
+            dt = datetime.fromisoformat(data["daily"]["time"][i])
+            forecast.append({
+                "day": dt.strftime("%a"),
+                "min": round(data["daily"]["temperature_2m_min"][i]),
+                "max": round(data["daily"]["temperature_2m_max"][i]),
+                "desc": WEATHER_CODES.get(data["daily"]["weather_code"][i], "")
+            })
+        return curr_temp, curr_desc, forecast
+    except Exception:
+        return "--°C", "Weather unavailable", []
 
 def fetch_events():
     now = datetime.now(TIMEZONE)
@@ -52,6 +63,7 @@ def fetch_events():
     
     events = []
     notices = []
+    session = get_session()
 
     for label, url in sources:
         if not url:
@@ -59,7 +71,7 @@ def fetch_events():
             continue
 
         try:
-            resp = requests.get(url, timeout=20)
+            resp = session.get(url, timeout=25)
             resp.raise_for_status()
             cal = icalendar.Calendar.from_ical(resp.content)
             expanded = recurring_ical_events.of(cal).between(start_window, end_window)
@@ -157,7 +169,7 @@ def render():
                     <div class="date-sub">{now.strftime("%d %B %Y")}</div>
                 </div>
                 <div class="weather-now">
-                    <div class="temp-big">{curr_temp}°C</div>
+                    <div class="temp-big">{curr_temp}</div>
                     <div class="temp-desc">{curr_desc}</div>
                 </div>
             </div>
