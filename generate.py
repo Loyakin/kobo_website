@@ -23,35 +23,136 @@ WEATHER_CODES = {
     80: "Rain showers", 95: "Thunderstorm"
 }
 
+MET_NO_CODES = {
+    "clearsky": "Clear sky",
+    "fair": "Mainly clear",
+    "partlycloudy": "Partly cloudy",
+    "cloudy": "Overcast",
+    "fog": "Fog",
+    "lightrainshowers": "Light showers",
+    "rainshowers": "Rain showers",
+    "heavyrainshowers": "Heavy showers",
+    "lightrain": "Light rain",
+    "rain": "Rain",
+    "heavyrain": "Heavy rain",
+    "lightsnow": "Light snow",
+    "snow": "Snow",
+    "thunderstorm": "Thunderstorm",
+}
+
 def get_session():
     session = requests.Session()
-    retries = Retry(total=3, backoff_factor=2, status_forcelist=[429, 500, 502, 503, 504])
+    retries = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=1.5,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
     session.mount("https://", HTTPAdapter(max_retries=retries))
+    session.headers.update({"User-Agent": "kobo-dashboard/1.0 (github.com/Loyakin/kobo_website)"})
     return session
 
-def fetch_weather():
+def _weather_from_open_meteo(session):
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}"
         "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code"
         "&timezone=Europe%2FParis&forecast_days=4"
     )
-    try:
-        data = get_session().get(url, timeout=25).json()
-        curr_temp = f'{round(data["current"]["temperature_2m"])}°C'
-        curr_desc = WEATHER_CODES.get(data["current"]["weather_code"], "Weather")
-        
-        forecast = []
-        for i in range(1, 4):
-            dt = datetime.fromisoformat(data["daily"]["time"][i])
-            forecast.append({
-                "day": dt.strftime("%a"),
-                "min": round(data["daily"]["temperature_2m_min"][i]),
-                "max": round(data["daily"]["temperature_2m_max"][i]),
-                "desc": WEATHER_CODES.get(data["daily"]["weather_code"][i], "")
-            })
-        return curr_temp, curr_desc, forecast
-    except Exception:
-        return "--°C", "Weather unavailable", []
+    resp = session.get(url, timeout=(8, 15))
+    resp.raise_for_status()
+    data = resp.json()
+
+    curr_temp = f'{round(data["current"]["temperature_2m"])}°C'
+    curr_desc = WEATHER_CODES.get(data["current"]["weather_code"], "Weather")
+
+    forecast = []
+    for i in range(1, 4):
+        dt = datetime.fromisoformat(data["daily"]["time"][i])
+        forecast.append({
+            "day": dt.strftime("%a"),
+            "min": round(data["daily"]["temperature_2m_min"][i]),
+            "max": round(data["daily"]["temperature_2m_max"][i]),
+            "desc": WEATHER_CODES.get(data["daily"]["weather_code"][i], ""),
+        })
+    return curr_temp, curr_desc, forecast
+
+def _weather_from_met_no(session):
+    url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={LAT}&lon={LON}"
+    resp = session.get(url, timeout=(8, 15))
+    resp.raise_for_status()
+    timeseries = resp.json()["properties"]["timeseries"]
+
+    now_entry = timeseries[0]["data"]
+    curr_temp = f'{round(now_entry["instant"]["details"]["air_temperature"])}°C'
+    raw_sym = now_entry.get("next_1_hours", {}).get("summary", {}).get("symbol_code", "")
+    curr_desc = MET_NO_CODES.get(raw_sym.split("_")[0], "Weather")
+
+    by_day = {}
+    today = datetime.now(TIMEZONE).date()
+    for item in timeseries:
+        dt_local = datetime.fromisoformat(item["time"]).astimezone(TIMEZONE)
+        d = dt_local.date()
+        if d <= today:
+            continue
+        temp = item["data"]["instant"]["details"]["air_temperature"]
+        sym = (
+            item["data"].get("next_6_hours", {}).get("summary", {}).get("symbol_code")
+            or item["data"].get("next_1_hours", {}).get("summary", {}).get("symbol_code", "")
+        )
+        by_day.setdefault(d, {"temps": [], "sym": ""})
+        by_day[d]["temps"].append(temp)
+        if dt_local.hour in (12, 13, 14) and sym:
+            by_day[d]["sym"] = sym
+
+    forecast = []
+    for d in sorted(by_day.keys())[:3]:
+        temps = by_day[d]["temps"]
+        sym_base = by_day[d]["sym"].split("_")[0]
+        forecast.append({
+            "day": d.strftime("%a"),
+            "min": round(min(temps)),
+            "max": round(max(temps)),
+            "desc": MET_NO_CODES.get(sym_base, ""),
+        })
+    return curr_temp, curr_desc, forecast
+
+def _weather_from_wttr(session):
+    url = f"https://wttr.in/{LAT},{LON}?format=j1"
+    resp = session.get(url, timeout=(8, 15))
+    resp.raise_for_status()
+    data = resp.json()
+
+    curr = data["current_condition"][0]
+    curr_temp = f'{round(float(curr["temp_C"]))}°C'
+    curr_desc = curr["weatherDesc"][0]["value"]
+
+    forecast = []
+    for day_data in data["weather"][1:4]:
+        dt = datetime.fromisoformat(day_data["date"])
+        midday = day_data["hourly"][len(day_data["hourly"]) // 2]
+        forecast.append({
+            "day": dt.strftime("%a"),
+            "min": round(float(day_data["mintempC"])),
+            "max": round(float(day_data["maxtempC"])),
+            "desc": midday["weatherDesc"][0]["value"],
+        })
+    return curr_temp, curr_desc, forecast
+
+def fetch_weather():
+    session = get_session()
+    providers = [
+        ("Open-Meteo", _weather_from_open_meteo),
+        ("MET Norway", _weather_from_met_no),
+        ("wttr.in", _weather_from_wttr),
+    ]
+    for name, fn in providers:
+        try:
+            return fn(session)
+        except Exception as e:
+            print(f"Weather provider {name} failed: {e}")
+    return "--°C", "Weather unavailable", []
 
 def fetch_events():
     now = datetime.now(TIMEZONE)
@@ -73,7 +174,7 @@ def fetch_events():
             continue
 
         try:
-            resp = session.get(url, timeout=25)
+            resp = session.get(url, timeout=(10, 25))
             resp.raise_for_status()
             cal = icalendar.Calendar.from_ical(resp.content)
             expanded = recurring_ical_events.of(cal).between(start_window, end_window)
@@ -100,104 +201,3 @@ def fetch_events():
                     "source": label
                 })
         except Exception as e:
-            notices.append(f"{label}: error ({type(e).__name__})")
-            
-    events.sort(key=lambda x: x["dt"])
-    return events[:14], notices
-
-def render():
-    now = datetime.now(TIMEZONE)
-    curr_temp, curr_desc, forecast = fetch_weather()
-    events, notices = fetch_events()
-    
-    forecast_html = "".join(
-        f'<div class="f-day"><b>{f["day"]}</b><span>{f["min"]}° / {f["max"]}°</span><small>{f["desc"]}</small></div>'
-        for f in forecast
-    )
-
-    notices_html = "".join(
-        f'<div class="notice">! {n}</div>' for n in notices
-    )
-    
-    events_html = ""
-    last_day = None
-    for ev in events:
-        if ev["day_label"] != last_day:
-            events_html += f'<div class="day-header">{ev["day_label"]}</div>'
-            last_day = ev["day_label"]
-        events_html += f'''
-        <div class="event">
-            <span class="ev-time">{ev["time"]}</span>
-            <span class="ev-title">{ev["summary"]}</span>
-            <span class="ev-tag">{ev["source"]}</span>
-        </div>'''
-        
-    if not events_html:
-        events_html = '<div class="empty">No upcoming events for the next 3 days.</div>'
-
-    html = f"""<!DOCTYPE html>
-    <html><head><meta charset="utf-8"><style>
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-        body {{
-            width: {WIDTH}px; height: {HEIGHT}px;
-            font-family: -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
-            background: #ffffff; color: #000000;
-            padding: 48px; display: flex; flex-direction: column; justify-content: space-between;
-        }}
-        .header {{ border-bottom: 4px solid #000; padding-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; }}
-        .date-big {{ font-size: 64px; font-weight: 800; line-height: 1.05; }}
-        .date-sub {{ font-size: 32px; color: #333; margin-top: 6px; }}
-        .weather-now {{ text-align: right; }}
-        .temp-big {{ font-size: 72px; font-weight: 800; line-height: 1; }}
-        .temp-desc {{ font-size: 28px; margin-top: 6px; }}
-        .forecast {{ display: flex; justify-content: space-between; border-bottom: 3px solid #000; padding: 20px 0; }}
-        .f-day {{ display: flex; flex-direction: column; font-size: 26px; }}
-        .f-day small {{ color: #444; font-size: 22px; }}
-        .notices {{ margin-top: 16px; }}
-        .notice {{ border: 2px dashed #000; padding: 10px 14px; font-size: 24px; font-weight: 600; margin-bottom: 8px; }}
-        .events {{ flex-grow: 1; padding-top: 12px; overflow: hidden; }}
-        .day-header {{ font-size: 30px; font-weight: 800; text-transform: uppercase; background: #000; color: #fff; padding: 6px 14px; margin: 18px 0 12px 0; }}
-        .event {{ display: flex; align-items: baseline; padding: 12px 0; border-bottom: 1px solid #bbb; font-size: 30px; }}
-        .ev-time {{ width: 140px; font-weight: 700; flex-shrink: 0; }}
-        .ev-title {{ flex-grow: 1; font-weight: 500; }}
-        .ev-tag {{ font-size: 20px; border: 2px solid #000; padding: 2px 8px; border-radius: 4px; margin-left: 12px; }}
-        .empty {{ font-size: 28px; color: #444; padding-top: 24px; }}
-        .footer {{ font-size: 20px; color: #555; text-align: right; border-top: 2px solid #000; padding-top: 12px; }}
-    </style></head><body>
-        <div>
-            <div class="header">
-                <div>
-                    <div class="date-big">{now.strftime("%A")}</div>
-                    <div class="date-sub">{now.strftime("%d %B %Y")}</div>
-                </div>
-                <div class="weather-now">
-                    <div class="temp-big">{curr_temp}</div>
-                    <div class="temp-desc">{curr_desc}</div>
-                </div>
-            </div>
-            <div class="forecast">{forecast_html}</div>
-            <div class="notices">{notices_html}</div>
-            <div class="events">{events_html}</div>
-        </div>
-        <div class="footer">Updated {now.strftime("%H:%M:%S")}</div>
-    </body></html>"""
-
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    run_id = os.environ.get("GITHUB_RUN_ID", str(os.getpid()))
-    fd, tmp_path = tempfile.mkstemp(prefix=f"kobo-dash-{run_id}-", suffix=".png", dir=OUTPUT_DIR)
-    os.close(fd)
-
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch()
-            page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
-            page.set_content(html)
-            page.screenshot(path=tmp_path)
-            browser.close()
-        os.replace(tmp_path, OUTPUT_FILE)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-
-if __name__ == "__main__":
-    render()
