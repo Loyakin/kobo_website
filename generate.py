@@ -128,8 +128,14 @@ def _weather_from_wttr(session):
     curr_temp = f'{round(float(curr["temp_C"]))}°C'
     curr_desc = curr["weatherDesc"][0]["value"]
 
-    forecast = []
+   forecast = []
     for day_data in data["weather"][1:4]:
         dt = datetime.fromisoformat(day_data["date"])
         midday = day_data["hourly"][len(day_data["hourly"]) // 2]
         forecast.append({
+            "day": dt.strftime("%a"),
+            "min": round(float(day_data["mintempC"])),
+            "max": round(float(day_data["maxtempC"])),
+            "desc": midday["weatherDesc"][0]["value"],
+        })
+    return curr_temp, curr_desc, forecast
