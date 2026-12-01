@@ -139,3 +139,6 @@ def _weather_from_wttr(session):
             "desc": midday["weatherDesc"][0]["value"],
         })
     return curr_temp, curr_desc, forecast
+
+if __name__ == "__main__":
+    render()
