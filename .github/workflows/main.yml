@@ -28,9 +28,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: |
-          pip install requests icalendar recurring-ical-events playwright
-          playwright install chromium --with-deps
+        run: pip install requests icalendar recurring-ical-events pillow
 
       - name: Generate dashboard PNG
         env:
